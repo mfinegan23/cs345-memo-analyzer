@@ -12,3 +12,8 @@ process_out.json
 headers.txt
 *.m4a
 .internal_token
+.DS_Store
+.internal_token
+headers.txt
+*.m4a
+process_out.json

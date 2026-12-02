@@ -2,7 +2,7 @@
 
 CS 345 semester project (Wake Forest). A support manager uploads or records a customer call. The app transcribes it (Azure AI Speech), redacts personal information and analyzes tone (Azure AI Language), flags the call for escalation with reasons, and reads a short summary aloud (neural text-to-speech). Every call is traced and measured in Azure Application Insights.
 
-Live app: `https://<APP_NAME>.azurewebsites.net` (fill in after deployment)
+Live app: `https://cs345-speech-maxfin.azurewebsites.net`
 
 ## Architecture
 
@@ -21,7 +21,7 @@ Flask on App Service (gunicorn)
    5. metrics, spans, event -> Azure Application Insights (OpenTelemetry)
 ```
 
-Region: everything is in `northcentralus` because the Azure for Students policy only allows canadacentral, northcentralus, swedencentral, belgiumcentral and denmarkeast (the handout uses eastus).
+Region: everything is in `northcentralus` because the Azure for Students policy only allows canadacentral, northcentralus, swedencentral, belgiumcentral and denmarkeast (the handout uses eastus). The App Service plan is in `swedencentral` because the F1 quota was 0 in northcentralus and canadacentral on this subscription; the plan can be in a different region from the AI resources.
 
 ## Endpoints
 
@@ -75,15 +75,20 @@ Keys and the connection string go in `.env` locally (see `.env.example`) and in 
 
 ## Deploy (Part F)
 
+`az webapp up` is deprecated in current Azure CLI versions, so deployment uses `webapp create` and `webapp deploy` with a zip of the committed files (`git archive` includes only tracked files, so `.env` is never uploaded).
+
 ```bash
 az appservice plan create --name cs345-speech-plan --resource-group cs345-speech-rg \
-  --sku F1 --is-linux --location northcentralus
+  --sku F1 --is-linux --location swedencentral
 az webapp create --resource-group cs345-speech-rg --plan cs345-speech-plan \
-  --name <APP_NAME> --runtime "PYTHON:3.12"
-az webapp config set --resource-group cs345-speech-rg --name <APP_NAME> --startup-file "startup.sh"
-scripts/set_app_settings.sh <APP_NAME>
-az webapp up --resource-group cs345-speech-rg --name <APP_NAME> --runtime "PYTHON:3.12" --sku F1
+  --name cs345-speech-maxfin --runtime "PYTHON:3.12"
+az webapp config set --resource-group cs345-speech-rg --name cs345-speech-maxfin --startup-file "startup.sh"
+scripts/set_app_settings.sh cs345-speech-maxfin      # copies .env into App Settings, prints no values
+git archive --format=zip -o /tmp/deploy.zip HEAD
+az webapp deploy --resource-group cs345-speech-rg --name cs345-speech-maxfin --src-path /tmp/deploy.zip --type zip
 ```
+
+To redeploy after a change: commit, then rerun the last two commands.
 
 `startup.sh` installs ffmpeg (not included in the App Service Python image) and starts gunicorn.
 
@@ -113,3 +118,5 @@ Five scripted recordings with invented customers (555-01xx phones, example.com e
 - Synchronous Language calls reject documents over about 5,120 characters (roughly 5 to 6 minutes of speech). Longer calls would need chunking.
 - `language` is always `en-US`; no language detection is performed.
 - Speech F0 allows one concurrent recognition, and App Service F1 has 60 CPU-minutes per day.
+- The free F1 app idles when unused. The first request after idle can take a minute or more while the container restarts and reinstalls ffmpeg.
+- The in-memory session log (`/telemetry-summary`) resets on restart; Application Insights keeps the history.
