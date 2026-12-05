@@ -6,6 +6,7 @@ load_dotenv()
 from telemetry import init_telemetry
 init_telemetry()
 import telemetry as tel
+import confidence as conf
 
 from flask import Flask, request, jsonify, send_from_directory
 import azure.cognitiveservices.speech as speechsdk
@@ -18,6 +19,7 @@ app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB
 ALLOWED = {"wav", "mp3", "ogg", "webm", "m4a", "aac"}
 TMP_DIR = "temp_audio"
 os.makedirs(TMP_DIR, exist_ok=True)
+stt_log = conf.ConfidenceLog()   # Part H: local SQLite log (numbers only, never text)
 
 ESCALATION_PHRASES = [
     "cancel my account", "speak to a manager", "speak to your manager",
@@ -66,7 +68,7 @@ def to_wav(src, dst):
         raise ValueError("Could not decode audio file")
 
 
-def transcribe_wav(wav_path):
+def transcribe_wav(wav_path, language="en-US"):
     speech_config = speechsdk.SpeechConfig(
         subscription=os.environ["AZURE_SPEECH_KEY"],
         region=os.environ["AZURE_SPEECH_REGION"],
@@ -74,7 +76,7 @@ def transcribe_wav(wav_path):
     speech_config.request_word_level_timestamps()
     speech_config.output_format = speechsdk.OutputFormat.Detailed
     auto_lang = speechsdk.languageconfig.AutoDetectSourceLanguageConfig(
-        languages=["en-US"]
+        languages=[language]
     )
     audio_config = speechsdk.audio.AudioConfig(filename=wav_path)
     recognizer = speechsdk.SpeechRecognizer(
@@ -123,7 +125,7 @@ def transcribe_wav(wav_path):
 
     return {
         "transcript": " ".join(texts),
-        "language": "en-US",
+        "language": language,
         "duration_seconds": round(duration, 2),
         "confidence": round(sum(confs) / len(confs), 3) if confs else 0.0,
         "words": words,
@@ -346,8 +348,13 @@ def process():
             # Stage 1: speech to text (raw transcript stays in memory)
             stage = "speech_to_text"
             with tel.timed_span("stage.speech_to_text") as t_stt:
-                stt = transcribe_wav(wav)
+                # Part H: retry with another language hint when confidence is low
+                stt, retry, attempts = conf.run_with_retry(transcribe_wav, wav)
                 sp = t_stt["span"]
+                sp.set_attribute("stt.retried", retry["retried"])
+                sp.set_attribute("stt.initial_confidence", retry["initial_confidence"])
+                sp.set_attribute("stt.confidence_gain", retry["gain"])
+                sp.set_attribute("stt.final_language", retry["final_language"])
                 sp.set_attribute("stt.confidence", stt["confidence"])
                 sp.set_attribute("stt.word_count", len(stt["transcript"].split()))
                 sp.set_attribute("stt.duration_seconds", stt["duration_seconds"])
@@ -367,6 +374,17 @@ def process():
                 sp.set_attribute("pii.redacted_count", analysis["pii"]["redacted_count"])
                 sp.set_attribute("call.flagged", esc["flagged"])
                 sp.set_attribute("call.flag_reason", tel.flag_reason_label(esc["reasons"]))
+
+            # Part H: locate low-confidence words in the REDACTED text, log scores (numbers only)
+            low = conf.locate_low_confidence(stt["words"], analysis["redacted_text"],
+                                             analysis["sentences"])
+            try:
+                stt_log.log_call(retry, attempts, audio_format, stt["duration_seconds"])
+            except Exception:
+                pass  # logging must never break a review
+            t_stt["span"].set_attribute("stt.low_conf_words", low["count"])
+            sentences_out = [dict(s, low_conf=spans)
+                             for s, spans in zip(analysis["sentences"], low["by_sentence"])]
 
             # Stage 3: text to speech
             stage = "text_to_speech"
@@ -402,7 +420,10 @@ def process():
                 "duration_seconds": stt["duration_seconds"],
                 "confidence": stt["confidence"],
                 "sentiment": analysis["sentiment"],
-                "sentences": analysis["sentences"],
+                "sentences": sentences_out,
+                "low_confidence": {"threshold": conf.WORD_THRESHOLD, "count": low["count"],
+                                   "highlighted": len(low["words"]), "words": low["words"]},
+                "stt_retry": retry,
                 "key_phrases": analysis["key_phrases"],
                 "entities": analysis["entities"],
                 "pii": {"redacted_count": analysis["pii"]["redacted_count"],
@@ -422,6 +443,12 @@ def process():
 
 
 # ------------------------------------------------------------- Telemetry
+
+@app.route("/stats", methods=["GET"])
+def stats():
+    """Part H: aggregate confidence statistics (numbers only, no text)."""
+    return jsonify(stt_log.stats())
+
 
 @app.route("/telemetry-summary", methods=["GET"])
 def telemetry_summary():

@@ -51,6 +51,8 @@
   dl.facts div { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
   dt { font-size: .78rem; color: var(--muted); } dd { margin: 0; font-weight: 600; }
   dd.low { color: var(--warn); }
+  mark.lowconf { background: var(--warn-bg); color: var(--warn); border-bottom: 2px dotted var(--warn); border-radius: 3px; padding: 0 2px; }
+  p.note { font-size: .85rem; color: var(--muted); margin: 10px 0 0; }
   /* Sentiment timeline: one row per sentence; the bar is its negative score */
   ol.timeline { list-style: none; margin: 0 0 18px; padding: 0; border-left: 2px solid var(--line); }
   ol.timeline li { display: grid; grid-template-columns: 74px 1fr; gap: 12px; padding: 8px 0 8px 12px; align-items: start; }
@@ -200,13 +202,35 @@ function render(d) {
   fact(facts, "Personal details redacted", String(d.pii.redacted_count) + (d.pii.categories.length ? " (" + d.pii.categories.join(", ") + ")" : ""));
   root.append(facts);
 
+  const rt = d.stt_retry;
+  if (rt && rt.retried) {
+    const kept = rt.final_language === rt.initial_language ? "kept " + rt.initial_language : "switched to " + rt.final_language;
+    root.append(el("p", "note", "Low confidence (" + Math.round(rt.initial_confidence * 100) + "%), so the audio was re-transcribed with a different language hint: "
+      + rt.attempts.map((a) => a.language + " " + (a.confidence == null ? "failed" : Math.round(a.confidence * 100) + "%")).join(", ") + ". Result: " + kept + "."));
+  }
+  const lc = d.low_confidence;
+  if (lc && lc.count) {
+    root.append(el("p", "note", lc.count + " word" + (lc.count === 1 ? "" : "s") + " below " + Math.round(lc.threshold * 100)
+      + "% confidence" + (lc.highlighted ? " (" + lc.highlighted + " highlighted below)" : "") + ". Spoken digits and masked details cannot be highlighted."));
+  }
+
   root.append(el("h3", "", "Transcript, sentence by sentence"));
   const tl = el("ol", "timeline");
   d.sentences.forEach((s) => {
     const li = el("li", s.label);
     const m = el("div", "meter"); const bar = el("span"); bar.style.width = Math.round(s.negative * 100) + "%";
     m.append(bar); m.title = "Negative score " + s.negative.toFixed(2);
-    const body = el("div"); body.append(el("span", "sent", s.text.trim()));
+    const body = el("div"); const sent = el("span", "sent");
+    // highlight low-confidence words (spans are character offsets into s.text)
+    const t = s.text, lead = t.length - t.trimStart().length, end = t.trimEnd().length;
+    let pos = lead;
+    (s.low_conf || []).slice().sort((x, y) => x[0] - y[0]).forEach(([a, b]) => {
+      if (a < pos || b > end) return;
+      sent.append(document.createTextNode(t.slice(pos, a)));
+      const mk = el("mark", "lowconf", t.slice(a, b)); mk.title = "Low transcription confidence"; sent.append(mk); pos = b;
+    });
+    sent.append(document.createTextNode(t.slice(pos, end)));
+    body.append(sent);
     body.append(el("span", "tag", s.label + ", negative score " + s.negative.toFixed(2)));
     li.append(m, body); tl.append(li);
   });
@@ -243,6 +267,13 @@ $("stats").addEventListener("click", async () => {
     fact(dl, "Calls", String(d.total_calls));
     fact(dl, "Flagged share", Math.round(d.flagged_share * 100) + "%");
     fact(dl, "Average confidence", Math.round(d.avg_confidence * 100) + "%");
+    try {
+      const st = await (await fetch("/stats")).json();
+      if (!st.message) {
+        fact(dl, "Re-transcribed", st.retried_calls + " of " + st.total_transcriptions);
+        if (st.avg_gain_when_retried != null) fact(dl, "Avg gain when retried", "+" + Math.round(st.avg_gain_when_retried * 100) + " pts");
+      }
+    } catch (e) { /* /stats is optional */ }
     out.append(dl);
   } catch (e) { out.append(el("p", "empty", "Could not load session stats.")); }
 });

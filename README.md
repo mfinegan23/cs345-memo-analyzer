@@ -120,3 +120,14 @@ Five scripted recordings with invented customers (555-01xx phones, example.com e
 - Speech F0 allows one concurrent recognition, and App Service F1 has 60 CPU-minutes per day.
 - The free F1 app idles when unused. The first request after idle can take a minute or more while the container restarts and reinstalls ffmpeg.
 - The in-memory session log (`/telemetry-summary`) resets on restart; Application Insights keeps the history.
+
+## Part H, Option 2: confidence-aware retry pipeline (extra credit)
+
+`confidence.py` adds four things to `/process`, with no extra Azure services or cost:
+
+1. **Word-level flagging.** Any word with a confidence below `WORD_CONF_THRESHOLD` (0.70) is located in the *redacted* transcript and highlighted in the UI (`mark.lowconf`). Spoken digits and masked details cannot be aligned to display text, so they are counted but not highlighted. Highlighted words always come from the redacted text.
+2. **Automatic retry.** If the overall confidence is below `STT_RETRY_THRESHOLD` (0.85), the audio is re-submitted to Azure Speech with another language hint (`STT_RETRY_LANGUAGES`, default `en-GB`). The higher-confidence transcript is kept; a failed retry keeps the first result. The response includes `stt_retry` (languages, confidences, gain) and the UI explains what happened.
+3. **SQLite log.** Every call writes its confidence scores and retry decision to a local SQLite database (`STT_DB_PATH`, default: the OS temp dir, so it resets when the container restarts). Tables: `calls`, `attempts`, `word_scores`. Only numbers and language codes are stored, never text.
+4. **`GET /stats`.** Aggregates across all transcriptions in the session: counts, retry rate, retries that improved, average gain, average/min/max confidence, share of low-confidence words and final-language counts. Also shown by the "Show session stats" button.
+
+Retries double the speech-to-text time and Speech quota for a retried call. Switch them off with the App Setting `STT_RETRY=0` (word highlighting and the log stay on). Offline tests: `python3 test_confidence.py`.
