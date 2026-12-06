@@ -90,6 +90,15 @@ az webapp deploy --resource-group cs345-speech-rg --name cs345-speech-maxfin --s
 
 To redeploy after a change: commit, then rerun the last two commands.
 
+**Scaling up for grading.** The free F1 plan has a 60 CPU-minute daily quota, and `startup.sh` reinstalls ffmpeg at every start, so the plan was scaled up to Basic B1 (about $13.14 per month, roughly $3 of credit for a week) with Always On, so the site cannot go down on the quota or idle out:
+
+```bash
+az appservice plan update --name cs345-speech-plan --resource-group cs345-speech-rg --sku B1
+az webapp config set --resource-group cs345-speech-rg --name cs345-speech-maxfin --always-on true
+```
+
+After grading, scale back down (`--sku F1`; Always On is not available on F1) or delete the resource group.
+
 `startup.sh` installs ffmpeg (not included in the App Service Python image) and starts gunicorn.
 
 ## Observability (Part G)
@@ -107,7 +116,7 @@ KQL used for the report is in `queries.kql`.
 
 **Track 1: escalation flagging and PII redaction.** Rules above; PII categories redacted: person, phone number, email, address, credit card number. "manager" is not redacted because only these categories are requested.
 
-**Track 2: cost model.** `cost_model.py` projects the monthly cost of 1,000 calls per day after free tiers, from per-call averages measured with KQL (`stt_duration_seconds`, `tts_char_count`, `language_text_chars`) and unit prices from the Azure pricing calculator. The deployed app itself uses only free tiers.
+**Track 2: cost model.** `cost_model.py` projects the monthly cost of 1,000 calls per day after free tiers, from per-call averages measured with KQL (`stt_duration_seconds`, `tts_char_count`, `language_text_chars`) and unit prices from the Azure pricing calculator. Speech and Language run on their F0 free tiers; the App Service plan started on F1 and is Basic B1 with Always On for grading (about $13.14 per month).
 
 ## Tests
 
@@ -116,9 +125,9 @@ Five scripted recordings with invented customers (555-01xx phones, example.com e
 ## Known limits
 
 - Synchronous Language calls reject documents over about 5,120 characters (roughly 5 to 6 minutes of speech). Longer calls would need chunking.
-- `language` is always `en-US`; no language detection is performed.
-- Speech F0 allows one concurrent recognition, and App Service F1 has 60 CPU-minutes per day.
-- The free F1 app idles when unused. The first request after idle can take a minute or more while the container restarts and reinstalls ffmpeg.
+- The language is not auto-detected. Speech is configured with one candidate language, so the `language` field reports the requested language (`en-US`, or the `en-GB` hint on a Part H retry), not one chosen by the service.
+- Speech F0 allows one concurrent recognition. App Service F1 has 60 CPU-minutes per day, which is why the plan is Basic B1 for grading.
+- On F1 the app idles when unused and the first request after idle can take a minute or more while the container restarts and reinstalls ffmpeg. On B1 with Always On it does not idle, but a restart still reinstalls ffmpeg.
 - The in-memory session log (`/telemetry-summary`) resets on restart; Application Insights keeps the history.
 
 ## Part H, Option 2: confidence-aware retry pipeline (extra credit)
