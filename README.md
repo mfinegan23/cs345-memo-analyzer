@@ -1,6 +1,6 @@
 # Customer Call Reviewer
 
-CS 345 semester project (Wake Forest). A support manager uploads or records a customer call. The app transcribes it (Azure AI Speech), redacts personal information and analyzes tone (Azure AI Language), flags the call for escalation with reasons, and reads a short summary aloud (neural text-to-speech). Every call is traced and measured in Azure Application Insights.
+CSC 345 semester project. A support manager uploads or records a customer call. The app transcribes it (Azure AI Speech), redacts personal information and analyzes tone (Azure AI Language), flags the call for escalation with reasons, and reads a short summary aloud (neural text-to-speech). Every call is traced and measured in Azure Application Insights.
 
 Live app: `https://cs345-speech-maxfin.azurewebsites.net`
 
